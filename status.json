@@ -2,5 +2,14 @@
   "enabled": true,
   "message": "The game is taking a short rest. Please check back soon!",
   "notice": "",
-  "latestVersion": 8
+  "latestVersion": 8,
+  "requireCode": false,
+  "blockedMessage": "Your access to the game has been paused. Please ask the person who shared it with you.",
+  "people": [
+    {
+      "name": "julius",
+      "hash": "021402c9dfec049f6d1e54a3",
+      "on": true
+    }
+  ]
 }
