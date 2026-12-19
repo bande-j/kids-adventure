@@ -162,6 +162,9 @@ h2 { text-align: center; margin-top: 5px; }
 .lockscreen { position: fixed; inset: 0; z-index: 9999; background: linear-gradient(135deg,#302080,#087da8); display: flex; align-items: center; justify-content: center; padding: 20px; }
 .lockbox { background: #fff; color: #29234e; border-radius: 24px; padding: 28px 22px; max-width: 420px; width: 100%; text-align: center; box-shadow: 0 8px 24px #0004; }
 .lockbox p { font-size: 18px; line-height: 1.4; }
+.codeinput { width: 100%; font-size: 24px; padding: 12px; border-radius: 12px; border: 3px solid #9d8de0; text-align: center; letter-spacing: 2px; margin: 8px 0; text-transform: uppercase; color: #29234e; }
+.codeerror { color: #b3261e; font-weight: bold; min-height: 22px; margin-bottom: 4px; }
+.lockbox .back { margin-top: 10px; }
 .updatebar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 9000; padding: 10px; background: #fff3c4; text-align: center; box-shadow: 0 -2px 10px #0003; }
 .updatebar button { background: #592cbd; color: #fff; border-radius: 12px; padding: 12px 18px; font-size: 16px; }
 .notice { background: #fff3c4; color: #5a3d00; border-radius: 14px; padding: 10px 12px; margin: 10px 0; font-weight: bold; }
@@ -266,6 +269,7 @@ footer { text-align: center; font-size: 13px; padding: 15px; color: #e2e0ff; }
         <button class="back" id="voiceToggle" onclick="toggleVoice()">🎤 Speaking questions: On</button>
         <button class="back" onclick="openMicTest()">🔧 Microphone checks</button>
         <button class="back" onclick="openSoundTest()">🔊 Sound checks</button>
+        <button class="back" id="codeMenuBtn" onclick="openCodeEntry()">🔑 Access code</button>
     </div>
 </section>
 
@@ -396,10 +400,17 @@ footer { text-align: center; font-size: 13px; padding: 15px; color: #e2e0ff; }
 
 <div id="lockScreen" class="lockscreen hidden" role="alertdialog" aria-modal="true" aria-labelledby="lockTitle">
     <div class="lockbox">
-        <div style="font-size:70px">😴</div>
+        <div id="lockIcon" style="font-size:70px">😴</div>
         <h2 id="lockTitle">The game is resting</h2>
         <p id="lockMessage"></p>
+        <div id="codeBox" class="hidden">
+            <input id="codeInput" class="codeinput" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="30" placeholder="Your code" onkeydown="if (event.key === 'Enter') submitCode()">
+            <div id="codeError" class="codeerror" aria-live="polite"></div>
+            <button class="primary" id="codeBtn" onclick="submitCode()">Enter</button>
+            <button class="back hidden" id="codeCancel" onclick="closeCodeEntry()">Cancel</button>
+        </div>
         <button class="primary" id="lockBtn" onclick="recheckStatus()">Check again</button>
+        <button class="back hidden" id="codeChange" onclick="showCodeEntry()">🔑 Use a different code</button>
     </div>
 </div>
 <div id="updateBar" class="updatebar hidden"><button onclick="refreshApp()">🔄 A new version is ready - tap to update</button></div>
@@ -3132,7 +3143,7 @@ async function runSoundChecks() {
 // The last answer is remembered, so a locked phone stays locked even when it is offline.
 // ===================================
 
-const APP_VERSION = 7;
+const APP_VERSION = 8;
 // A FULL address, so it also works inside an app (APK) that carries its own copy of the game.
 // (GitHub Pages lets any page read this file.)
 const STATUS_URL = "https://bande-j.github.io/kids-adventure/status.json";
@@ -3142,37 +3153,210 @@ const STATUS_OK_KEY = "kidsAdventureStatusOk";
 let lastStatusCheck = 0;
 let gameLocked = false;
 
-function lockGame(message) {
-    gameLocked = true;
+// ----- SHA-256 (so codes are never stored in readable form on GitHub) -----
+function sha256Hex(message) {
+    const primes = [];
+    for (let n = 2; primes.length < 64; n++) if (primes.every(q => n % q)) primes.push(n);
+    const frac = x => Math.floor((x - Math.floor(x)) * 4294967296);
+    const K = primes.map(q => frac(Math.cbrt(q)));
+    const H = primes.slice(0, 8).map(q => frac(Math.sqrt(q)));
+    const ror = (x, n) => (x >>> n) | (x << (32 - n));
+
+    const bytes = new TextEncoder().encode(message);
+    const len = bytes.length;
+    const data = new Uint8Array(((len + 9 + 63) >> 6) << 6);
+    data.set(bytes);
+    data[len] = 0x80;
+    const dv = new DataView(data.buffer);
+    dv.setUint32(data.length - 4, (len * 8) >>> 0);
+    dv.setUint32(data.length - 8, Math.floor((len * 8) / 4294967296));
+
+    const w = new Uint32Array(64);
+    for (let off = 0; off < data.length; off += 64) {
+        for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4);
+        for (let i = 16; i < 64; i++) {
+            const s0 = ror(w[i - 15], 7) ^ ror(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+            const s1 = ror(w[i - 2], 17) ^ ror(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+            w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+        }
+        let [a, b, c, d, e, f, g, h] = H;
+        for (let i = 0; i < 64; i++) {
+            const t1 = (h + (ror(e, 6) ^ ror(e, 11) ^ ror(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) >>> 0;
+            const t2 = ((ror(a, 2) ^ ror(a, 13) ^ ror(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+            h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+        }
+        H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+        H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+    }
+    return H.map(x => x.toString(16).padStart(8, "0")).join("");
+}
+
+// ----- who is playing: personal access codes -----
+// status.json may contain:  "requireCode": true,  "people": [ { "name": "Ada", "hash": "...", "on": true } ]
+// A phone remembers the code its owner typed. Each person can be switched on or off separately.
+const CODE_KEY = "kidsAdventureCode";
+const DEFAULT_RESTING = "This game is taking a rest. Please check back later!";
+const DEFAULT_BLOCKED = "Your access to the game has been paused. Please ask the person who shared it with you.";
+let currentCode = "";
+try { currentCode = localStorage.getItem(CODE_KEY) || ""; } catch (e) {}
+let lockKind = "";
+
+function normCode(c) { return String(c || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); }
+function codeHash(c) { return sha256Hex(normCode(c)).slice(0, 24); }
+
+function cachedStatus() {
+    try { return JSON.parse(localStorage.getItem(STATUS_KEY)); } catch (e) { return null; }
+}
+
+function findPerson(st, code) {
+    if (!st || !Array.isArray(st.people) || !normCode(code)) return null;
+    const h = codeHash(code);
+    return st.people.find(pp => pp && typeof pp.hash === "string" && pp.hash.length >= 12 && h.startsWith(pp.hash.toLowerCase())) || null;
+}
+
+// Decides if this phone may play right now
+function evaluateAccess(st) {
+    if (!st) return { ok: true };
+    if (st.enabled === false) return { ok: false, kind: "master", message: typeof st.message === "string" && st.message ? st.message : DEFAULT_RESTING };
+
+    const person = findPerson(st, currentCode);
+    if (person && person.on === false) {
+        const own = typeof person.message === "string" ? person.message.trim() : "";
+        const general = typeof st.blockedMessage === "string" ? st.blockedMessage.trim() : "";
+        return { ok: false, kind: "blocked", message: own || general || DEFAULT_BLOCKED };
+    }
+    if (st.requireCode === true) {
+        if (!normCode(currentCode)) return { ok: false, kind: "need-code" };
+        if (!person) return { ok: false, kind: "unknown-code" };
+    }
+    return { ok: true, person: person };
+}
+
+function saveCode() {
+    try { localStorage.setItem(CODE_KEY, currentCode); } catch (e) {}
+}
+
+function updateCodeButton() {
+    const b = $("codeMenuBtn");
+    if (b) b.textContent = "🔑 Access code" + (currentCode ? ": " + currentCode : "");
+}
+
+// One overlay serves every case: resting, paused for this person, or "type your code"
+function showOverlay(kind, message) {
+    lockKind = kind;
+    gameLocked = kind !== "enter";
     stopEverything();
-    $("lockMessage").textContent = message || "This game is taking a rest. Please check back later!";
+    const codeMode = kind === "need-code" || kind === "unknown-code" || kind === "enter";
+    const look = {
+        "master": ["😴", "The game is resting", DEFAULT_RESTING],
+        "blocked": ["⏸️", "Your game is paused", DEFAULT_BLOCKED],
+        "need-code": ["🔑", "Enter your code", "Type the code you were given to start playing."],
+        "unknown-code": ["🔑", "Enter your code", "Type the code you were given to start playing."],
+        "enter": ["🔑", "Your access code", "Type the code you were given. Ask the person who shared the game if you do not have one."]
+    }[kind];
+    $("lockIcon").textContent = look[0];
+    $("lockTitle").textContent = look[1];
+    $("lockMessage").textContent = message || look[2];
+    $("codeBox").classList.toggle("hidden", !codeMode);
+    $("codeError").textContent = kind === "unknown-code" ? "This code is not recognised. Please check it and try again." : "";
+    $("codeCancel").classList.toggle("hidden", kind !== "enter");
+    $("lockBtn").classList.toggle("hidden", codeMode);
+    $("codeChange").classList.toggle("hidden", kind !== "blocked");
     $("lockScreen").classList.remove("hidden");
     const c = document.querySelector(".container");
     if (c) c.inert = true;
     document.body.style.overflow = "hidden";
+    if (codeMode) setTimeout(() => { try { $("codeInput").focus(); } catch (e) {} }, 150);
 }
 
-function unlockGame() {
+function hideOverlay() {
     gameLocked = false;
+    lockKind = "";
     $("lockScreen").classList.add("hidden");
     const c = document.querySelector(".container");
     if (c) c.inert = false;
     document.body.style.overflow = "";
 }
 
+function lockGame(message) { showOverlay("master", message); }
+function unlockGame() { hideOverlay(); }
+
+function openCodeEntry() {
+    if (gameLocked) return;
+    showOverlay("enter");
+    $("codeInput").value = currentCode;
+}
+
+function closeCodeEntry() {
+    if (lockKind === "enter") hideOverlay();
+}
+
+function showCodeEntry() {
+    showOverlay("need-code", "Type a different code.");
+    $("codeInput").value = "";
+}
+
+async function submitCode() {
+    const input = $("codeInput");
+    const typed = input.value.trim().toUpperCase();
+    const err = $("codeError");
+
+    if (!typed) {
+        if (lockKind === "enter") {          // an empty code means "forget my code"
+            currentCode = "";
+            saveCode();
+            updateCodeButton();
+            hideOverlay();
+            applyStatus(cachedStatus());
+        } else {
+            err.textContent = "Please type your code.";
+        }
+        return;
+    }
+
+    const btn = $("codeBtn");
+    btn.disabled = true;
+    btn.textContent = "Checking...";
+    const previous = currentCode;
+    currentCode = typed;
+    const reached = await checkStatus(true);
+    btn.disabled = false;
+    btn.textContent = "Enter";
+
+    const st = cachedStatus();
+    if (!reached && !st) {
+        currentCode = previous;
+        err.textContent = "I could not check your code. Please connect to the internet and try again.";
+        return;
+    }
+    if (!findPerson(st, typed)) {
+        currentCode = previous;
+        saveCode();
+        updateCodeButton();
+        showOverlay(lockKind === "enter" ? "enter" : "unknown-code");
+        err.textContent = "This code is not recognised. Please check it and try again.";
+        input.value = typed;
+        return;
+    }
+    saveCode();
+    updateCodeButton();
+    applyStatus(st);
+    input.value = "";
+}
+
 function applyStatus(st) {
-    const off = !!(st && st.enabled === false);
-    if (off) lockGame(typeof st.message === "string" ? st.message : "");
-    else if (gameLocked) unlockGame();
+    const access = evaluateAccess(st);
+    if (!access.ok) showOverlay(access.kind, access.message);
+    else if (gameLocked) hideOverlay();
 
     const notice = $("notice");
     if (notice) {
         const text = st && typeof st.notice === "string" ? st.notice.trim() : "";
         notice.textContent = text;
-        notice.classList.toggle("hidden", !text || off);
+        notice.classList.toggle("hidden", !text || !access.ok);
     }
     const bar = $("updateBar");
-    if (bar) bar.classList.toggle("hidden", !(st && Number(st.latestVersion) > APP_VERSION) || off);
+    if (bar) bar.classList.toggle("hidden", !(st && Number(st.latestVersion) > APP_VERSION) || !access.ok);
 }
 
 function enforceOfflineLimit() {
@@ -3202,8 +3386,10 @@ async function checkStatus(force) {
             localStorage.setItem(STATUS_OK_KEY, String(now));
         } catch (e) {}
         applyStatus(st);
+        return true;
     } catch (e) {
         enforceOfflineLimit();      // offline or file not found: keep the last known state
+        return false;
     }
 }
 
@@ -3252,6 +3438,7 @@ function registerServiceWorker() {
 updateSoundButtons();
 updateVoiceButton();
 updateAutoBtn();
+updateCodeButton();
 saveData();
 startStatusWatch();
 registerServiceWorker();

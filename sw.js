@@ -1,6 +1,6 @@
 // Lets the game work offline once it has been opened.
 // Change the version number when you upload a new index.html, so phones pick it up.
-const CACHE = "kids-adventure-v7";
+const CACHE = "kids-adventure-v8";
 const SHELL = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", e => {

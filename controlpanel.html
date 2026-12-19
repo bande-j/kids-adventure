@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<title>Learning Adventure - Control Panel</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; font-family: "Trebuchet MS", Arial, sans-serif; background: #f0edff; color: #29234e; padding: 14px; }
+.wrap { max-width: 720px; margin: auto; }
+h1 { font-size: 24px; margin: 6px 0 2px; }
+h2 { font-size: 19px; margin: 0 0 10px; }
+.sub { color: #5a5280; margin: 0 0 14px; }
+.card { background: #fff; border-radius: 18px; padding: 16px; margin: 12px 0; box-shadow: 0 3px 10px #0002; }
+label { display: block; font-weight: bold; margin: 10px 0 4px; }
+input[type=text], input[type=number], textarea { width: 100%; font: inherit; padding: 10px; border: 2px solid #c9c0f0; border-radius: 10px; }
+textarea { min-height: 70px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.switch { display: flex; align-items: center; gap: 10px; font-weight: bold; margin: 8px 0; }
+.switch input { width: 26px; height: 26px; }
+button, .btn { font: inherit; font-weight: bold; border: 0; border-radius: 12px; padding: 10px 14px; background: #592cbd; color: #fff; cursor: pointer; text-decoration: none; display: inline-block; }
+button.light { background: #e9e5ff; color: #43258c; }
+button.red { background: #ffe3e3; color: #8a1c1c; }
+button.green { background: #2e9e5b; }
+.person { border: 2px solid #e1dbfa; border-radius: 14px; padding: 12px; margin: 10px 0; }
+.person.off { background: #fff4f4; border-color: #f2c4c4; }
+.person .top { display: flex; gap: 8px; flex-wrap: wrap; }
+.person .top > div { flex: 1 1 140px; }
+.note { font-size: 14px; color: #5a5280; margin: 6px 0; }
+.warn { background: #fff3c4; border-radius: 10px; padding: 10px; margin: 10px 0; font-size: 14px; }
+pre, #out { font-family: monospace; font-size: 13px; }
+#out { min-height: 200px; background: #1f1b3a; color: #c8f7dc; border-color: #1f1b3a; }
+.ok { color: #1b7a3d; font-weight: bold; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🎛️ Learning Adventure Control Panel</h1>
+  <p class="sub">Choose who can play, then copy the result into <b>status.json</b> on GitHub. Nothing here changes the game until you do that.</p>
+
+  <div class="card">
+    <h2>1. Everyone</h2>
+    <div class="switch"><input type="checkbox" id="enabled" checked> <span id="enabledLabel">Game is ON for everyone</span></div>
+    <label for="message">Message when the game is switched off for everyone</label>
+    <textarea id="message"></textarea>
+    <label for="notice">Short note shown on the welcome screen (optional)</label>
+    <input type="text" id="notice" placeholder="For example: New animals added!">
+    <div class="switch" style="margin-top:14px"><input type="checkbox" id="requireCode"> <span>Only people with a code can play</span></div>
+    <div class="warn" id="codeWarn">Turn this on <b>after</b> you have added a code for every person below, <b>including yourself, Reynard and Uriel</b>. Phones are asked for their code the next time they go online.</div>
+    <label for="blockedMessage">Message shown to a person you switch off</label>
+    <textarea id="blockedMessage"></textarea>
+    <label for="latestVersion">Latest game version (only change this when you upload a new game)</label>
+    <input type="number" id="latestVersion" min="1" step="1">
+  </div>
+
+  <div class="card">
+    <h2>2. People</h2>
+    <p class="note">Give each person their own code. Switch a person <b>off</b> to block only them. The codes below are stored only on this device; GitHub gets a scrambled version.</p>
+    <div id="people"></div>
+    <div class="row">
+      <button onclick="addPerson()">➕ Add a person</button>
+      <button class="light" onclick="importLive()">⬇️ Load what is on GitHub now</button>
+    </div>
+    <div class="note" id="importMsg"></div>
+  </div>
+
+  <div class="card">
+    <h2>3. Copy into GitHub</h2>
+    <textarea id="out" readonly spellcheck="false"></textarea>
+    <div class="row" style="margin-top:10px">
+      <button class="green" onclick="copyOut()">📋 Copy</button>
+      <a class="btn" id="editLink" target="_blank" rel="noopener">✏️ Open status.json on GitHub</a>
+    </div>
+    <p class="note" id="copyMsg"></p>
+    <ol class="note">
+      <li>Tap <b>Copy</b>.</li>
+      <li>Tap <b>Open status.json on GitHub</b> (sign in if asked).</li>
+      <li>Select everything in the editor, <b>paste</b>, then tap <b>Commit changes</b>.</li>
+      <li>Wait 1 to 2 minutes. Phones obey the next time they open the game while online.</li>
+    </ol>
+  </div>
+</div>
+
+<script>
+const GAME_URL = "https://bande-j.github.io/kids-adventure/";
+const STATUS_URL = GAME_URL + "status.json";
+const EDIT_URL = "https://github.com/bande-j/kids-adventure/edit/main/status.json";
+const KEY = "kidsPanelData";
+
+function sha256Hex(message) {
+    const primes = [];
+    for (let n = 2; primes.length < 64; n++) if (primes.every(q => n % q)) primes.push(n);
+    const frac = x => Math.floor((x - Math.floor(x)) * 4294967296);
+    const K = primes.map(q => frac(Math.cbrt(q)));
+    const H = primes.slice(0, 8).map(q => frac(Math.sqrt(q)));
+    const ror = (x, n) => (x >>> n) | (x << (32 - n));
+
+    const bytes = new TextEncoder().encode(message);
+    const len = bytes.length;
+    const data = new Uint8Array(((len + 9 + 63) >> 6) << 6);
+    data.set(bytes);
+    data[len] = 0x80;
+    const dv = new DataView(data.buffer);
+    dv.setUint32(data.length - 4, (len * 8) >>> 0);
+    dv.setUint32(data.length - 8, Math.floor((len * 8) / 4294967296));
+
+    const w = new Uint32Array(64);
+    for (let off = 0; off < data.length; off += 64) {
+        for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4);
+        for (let i = 16; i < 64; i++) {
+            const s0 = ror(w[i - 15], 7) ^ ror(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+            const s1 = ror(w[i - 2], 17) ^ ror(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+            w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+        }
+        let [a, b, c, d, e, f, g, h] = H;
+        for (let i = 0; i < 64; i++) {
+            const t1 = (h + (ror(e, 6) ^ ror(e, 11) ^ ror(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) >>> 0;
+            const t2 = ((ror(a, 2) ^ ror(a, 13) ^ ror(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+            h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+        }
+        H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+        H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+    }
+    return H.map(x => x.toString(16).padStart(8, "0")).join("");
+}
+
+function normCode(c) { return String(c || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); }
+function codeHash(c) { return sha256Hex(normCode(c)).slice(0, 24); }
+
+const $ = id => document.getElementById(id);
+const defaults = {
+  enabled: true,
+  message: "The game is taking a short rest. Please check back soon!",
+  notice: "",
+  latestVersion: 8,
+  requireCode: false,
+  blockedMessage: "Your access to the game has been paused. Please ask the person who shared it with you.",
+  people: []        // { name, code, hash, on, message }
+};
+let state;
+try { state = Object.assign({}, defaults, JSON.parse(localStorage.getItem(KEY)) || {}); } catch (e) { state = Object.assign({}, defaults); }
+if (!Array.isArray(state.people)) state.people = [];
+
+function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} }
+
+function randomCode(name) {
+  const letters = (String(name || "").toUpperCase().replace(/[^A-Z]/g, "") + "PLAY").slice(0, 3);
+  return letters + "-" + String(1000 + Math.floor(Math.random() * 9000));
+}
+
+function personHash(p) { return p.code ? codeHash(p.code) : (p.hash || ""); }
+
+function buildOutput() {
+  const people = state.people.filter(p => personHash(p)).map(p => {
+    const o = { name: p.name || "Person", hash: personHash(p), on: p.on !== false };
+    if (p.message && p.message.trim()) o.message = p.message.trim();
+    return o;
+  });
+  return {
+    enabled: state.enabled,
+    message: state.message,
+    notice: state.notice,
+    latestVersion: Number(state.latestVersion) || 8,
+    requireCode: state.requireCode,
+    blockedMessage: state.blockedMessage,
+    people: people
+  };
+}
+
+function refreshOut() {
+  $("out").value = JSON.stringify(buildOutput(), null, 2);
+  $("enabledLabel").textContent = state.enabled ? "Game is ON for everyone" : "Game is OFF for everyone";
+  $("codeWarn").style.display = state.requireCode ? "none" : "block";
+  save();
+}
+
+function renderPeople() {
+  const box = $("people");
+  box.innerHTML = "";
+  if (!state.people.length) {
+    const none = document.createElement("div");
+    none.className = "note";
+    none.textContent = "No people yet. Tap \u201CAdd a person\u201D.";
+    box.appendChild(none);
+  }
+  state.people.forEach((p, i) => {
+    const el = document.createElement("div");
+    el.className = "person" + (p.on === false ? " off" : "");
+
+    const top = document.createElement("div");
+    top.className = "top";
+
+    const nameBox = document.createElement("div");
+    const nl = document.createElement("label"); nl.textContent = "Name";
+    const ni = document.createElement("input"); ni.type = "text"; ni.value = p.name || ""; ni.placeholder = "For example: Cousin Ada";
+    ni.oninput = () => { p.name = ni.value; refreshOut(); };
+    nameBox.appendChild(nl); nameBox.appendChild(ni);
+
+    const codeBox = document.createElement("div");
+    const cl = document.createElement("label"); cl.textContent = "Code";
+    const row = document.createElement("div"); row.className = "row"; row.style.flexWrap = "nowrap";
+    const ci = document.createElement("input"); ci.type = "text"; ci.value = p.code || ""; ci.placeholder = p.hash ? "(code not saved here)" : "Type or make a code";
+    ci.oninput = () => { p.code = ci.value.trim(); refreshOut(); renderInvite(); };
+    const dice = document.createElement("button"); dice.className = "light"; dice.textContent = "🎲"; dice.title = "Make a code";
+    dice.onclick = () => { p.code = randomCode(p.name); ci.value = p.code; refreshOut(); renderInvite(); };
+    row.appendChild(ci); row.appendChild(dice);
+    codeBox.appendChild(cl); codeBox.appendChild(row);
+
+    top.appendChild(nameBox); top.appendChild(codeBox);
+    el.appendChild(top);
+
+    const sw = document.createElement("div"); sw.className = "switch";
+    const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = p.on !== false;
+    const st = document.createElement("span"); st.textContent = cb.checked ? "Allowed to play" : "BLOCKED";
+    cb.onchange = () => { p.on = cb.checked; st.textContent = cb.checked ? "Allowed to play" : "BLOCKED"; el.className = "person" + (cb.checked ? "" : " off"); refreshOut(); };
+    sw.appendChild(cb); sw.appendChild(st);
+    el.appendChild(sw);
+
+    const ml = document.createElement("label"); ml.textContent = "Message if blocked (optional)";
+    const mi = document.createElement("input"); mi.type = "text"; mi.value = p.message || ""; mi.placeholder = "Leave empty to use the general message";
+    mi.oninput = () => { p.message = mi.value; refreshOut(); };
+    el.appendChild(ml); el.appendChild(mi);
+
+    const actions = document.createElement("div"); actions.className = "row"; actions.style.marginTop = "10px";
+    const inv = document.createElement("button"); inv.className = "light"; inv.textContent = "📋 Copy invitation";
+    inv.onclick = () => copyText(invitation(p), inv);
+    const del = document.createElement("button"); del.className = "red"; del.textContent = "🗑 Remove";
+    del.onclick = () => { if (confirm("Remove " + (p.name || "this person") + "?")) { state.people.splice(i, 1); renderPeople(); refreshOut(); } };
+    actions.appendChild(inv); actions.appendChild(del);
+    el.appendChild(actions);
+
+    box.appendChild(el);
+  });
+}
+function renderInvite() {}
+
+function invitation(p) {
+  return "Hello" + (p.name ? " " + p.name : "") + "! \uD83D\uDC4B Here is the learning game.\n" +
+    "1) Open this link in Chrome on your phone: " + GAME_URL + "\n" +
+    "2) Tap the \u22EE menu, then \u201CInstall app\u201D (iPhone: Safari, Share, Add to Home Screen).\n" +
+    "3) When the game asks, type your code: " + (p.code || "(make a code first)");
+}
+
+function addPerson() {
+  state.people.push({ name: "", code: "", hash: "", on: true, message: "" });
+  renderPeople(); refreshOut();
+}
+
+async function copyText(text, btn) {
+  try { await navigator.clipboard.writeText(text); }
+  catch (e) {
+    const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select();
+    try { document.execCommand("copy"); } catch (e2) {}
+    document.body.removeChild(t);
+  }
+  if (btn) { const old = btn.textContent; btn.textContent = "\u2705 Copied"; setTimeout(() => { btn.textContent = old; }, 1500); }
+}
+
+function copyOut() {
+  copyText($("out").value);
+  $("copyMsg").textContent = "Copied. Now open status.json on GitHub and paste it in.";
+  $("copyMsg").className = "note ok";
+}
+
+async function importLive() {
+  const msg = $("importMsg");
+  msg.textContent = "Loading...";
+  try {
+    const res = await fetch(STATUS_URL + "?t=" + Date.now(), { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const live = await res.json();
+    ["enabled", "message", "notice", "latestVersion", "requireCode", "blockedMessage"].forEach(k => { if (k in live) state[k] = live[k]; });
+    let added = 0, updated = 0;
+    (Array.isArray(live.people) ? live.people : []).forEach(lp => {
+      if (!lp || !lp.hash) return;
+      const mine = state.people.find(p => personHash(p) === lp.hash);
+      if (mine) { mine.on = lp.on !== false; mine.name = mine.name || lp.name; mine.message = lp.message || ""; updated++; }
+      else { state.people.push({ name: lp.name || "Person", code: "", hash: lp.hash, on: lp.on !== false, message: lp.message || "" }); added++; }
+    });
+    syncInputs(); renderPeople(); refreshOut();
+    msg.textContent = "Loaded. " + updated + " person(s) matched, " + added + " added (their codes are not known on this device).";
+  } catch (e) {
+    msg.textContent = "Could not load the file (" + e.message + "). Check the internet and try again.";
+  }
+}
+
+function syncInputs() {
+  $("enabled").checked = !!state.enabled;
+  $("message").value = state.message || "";
+  $("notice").value = state.notice || "";
+  $("requireCode").checked = !!state.requireCode;
+  $("blockedMessage").value = state.blockedMessage || "";
+  $("latestVersion").value = state.latestVersion;
+}
+
+[["enabled", "checked"], ["requireCode", "checked"]].forEach(([id, prop]) => { $(id).onchange = () => { state[id] = $(id)[prop]; refreshOut(); }; });
+[["message", "message"], ["notice", "notice"], ["blockedMessage", "blockedMessage"], ["latestVersion", "latestVersion"]].forEach(([id, key]) => { $(id).oninput = () => { state[key] = $(id).value; refreshOut(); }; });
+
+$("editLink").href = EDIT_URL;
+syncInputs();
+renderPeople();
+refreshOut();
+</script>
+</body>
+</html>
