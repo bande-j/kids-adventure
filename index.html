@@ -265,6 +265,7 @@ footer { text-align: center; font-size: 13px; padding: 15px; color: #e2e0ff; }
     <div style="text-align:center;margin-top:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
         <button class="back" id="voiceToggle" onclick="toggleVoice()">🎤 Speaking questions: On</button>
         <button class="back" onclick="openMicTest()">🔧 Microphone checks</button>
+        <button class="back" onclick="openSoundTest()">🔊 Sound checks</button>
     </div>
 </section>
 
@@ -311,6 +312,16 @@ footer { text-align: center; font-size: 13px; padding: 15px; color: #e2e0ff; }
     <button class="back" onclick="backToMenu()">⬅ Back</button>
     <h2>🏆 My Achievements</h2>
     <div id="achievementContent"></div>
+</section>
+
+<!-- SOUND CHECKS -->
+<section id="soundcheck" class="panel hidden">
+    <button class="back" onclick="backToMenu()">⬅ Back</button>
+    <h2>🔊 Sound checks</h2>
+    <p style="text-align:center">Turn the phone's volume up, then tap the button.</p>
+    <div style="text-align:center"><button class="checkbtn" id="soundTestBtn" onclick="runSoundChecks()">▶ Start the sound checks</button></div>
+    <div id="soundTestSummary" class="micstatus" aria-live="polite"></div>
+    <div id="soundChecks"></div>
 </section>
 
 <!-- MICROPHONE CHECKS -->
@@ -406,6 +417,11 @@ const SOUND_DATA = {"A":"SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjYwLjE2LjEwMAAAAAAAAAA
 
 const $ = id => document.getElementById(id);
 
+// Some app wrappers define the voice as "undefined": treat that as "no voice" so nothing crashes
+if ("speechSynthesis" in window && !window.speechSynthesis) {
+    try { delete window.speechSynthesis; } catch (e) {}
+}
+
 const LEVEL_EVERY = 20;      // first-try correct answers needed per level
 const QUESTIONS_PER_ROUND = 10;
 const VOICE_CHANCE = 0.3;    // share of Reading questions that use the microphone
@@ -469,7 +485,7 @@ function saveData() {
 // ===================================
 
 function showScreen(id) {
-    document.querySelectorAll("#home,#menu,#game,#results,#achievements,#letters,#miccheck")
+    document.querySelectorAll("#home,#menu,#game,#results,#achievements,#letters,#miccheck,#soundcheck")
         .forEach(s => s.classList.add("hidden"));
     $(id).classList.remove("hidden");
     window.scrollTo(0, 0);
@@ -574,23 +590,41 @@ function cancelAdvance() {
     clearTimeout(advanceTimer);
 }
 
+let ttsWorks = null;      // null = not known yet, true = the voice works, false = this browser/app cannot talk
+
+function ttsUsable() {
+    return "speechSynthesis" in window && typeof SpeechSynthesisUtterance !== "undefined" && ttsWorks !== false;
+}
+
+// Marks the voice as working (it started) or broken (nothing happened for 3 seconds)
+function watchTts(u, go) {
+    u.onstart = () => { ttsWorks = true; };
+    return setTimeout(() => {
+        if (ttsWorks !== true) { ttsWorks = false; go(); }
+    }, 3000);
+}
+
 function speakThenAdvance(text) {
     cancelAdvance();
+    stopClip();
     const id = advanceId;
     let done = false;
+    let watch = null;
 
     const go = () => {
         if (done || id !== advanceId) return;
         done = true;
         clearTimeout(advanceTimer);
+        clearTimeout(watch);
         setTimeout(() => { if (id === advanceId) nextQuestion(); }, 700);
     };
 
-    if (soundOn && "speechSynthesis" in window) {
+    if (soundOn && ttsUsable()) {
         window.speechSynthesis.cancel();
         const u = makeUtterance(text);
         u.onend = go;
         u.onerror = go;
+        watch = watchTts(u, go);
         window.speechSynthesis.speak(u);
         advanceTimer = setTimeout(go, 8000);   // safety net if the browser never reports the end
     } else {
@@ -1913,15 +1947,22 @@ function getClipPlayer() {
     return clipPlayer;
 }
 
-// iPhones and iPads only allow sound after a tap: unlock the player on the first touch
-document.addEventListener("pointerdown", () => {
+// iPhones, iPads and app wrappers only allow sound after a tap: unlock the player on the first real tap
+function unlockAudio() {
     try {
         const p = getClipPlayer();
         p.src = SILENT_WAV;
         const r = p.play();
-        if (r && r.then) r.then(() => { if (p.src === SILENT_WAV) p.pause(); }).catch(() => {});
+        const done = () => {
+            document.removeEventListener("click", unlockAudio, true);
+            document.removeEventListener("touchend", unlockAudio, true);
+        };
+        if (r && r.then) r.then(() => { if (p.src === SILENT_WAV) p.pause(); done(); }).catch(() => {});
+        else done();
     } catch (e) {}
-}, { once: true });
+}
+document.addEventListener("click", unlockAudio, true);
+document.addEventListener("touchend", unlockAudio, true);
 
 function stopClip() {
     clipSeq++;
@@ -2038,19 +2079,22 @@ function namesText(L) {
 
 // Speak, then run a callback when the voice has finished (with a safety timer)
 function speakThen(text, cb) {
-    if (!("speechSynthesis" in window)) { setTimeout(cb, 1500); return; }
+    if (!ttsUsable()) { setTimeout(cb, 400); return; }
     window.speechSynthesis.cancel();
     let done = false;
     let timer = null;
+    let watch = null;
     const go = () => {
         if (done) return;
         done = true;
         clearTimeout(timer);
+        clearTimeout(watch);
         cb();
     };
     const u = makeUtterance(text);
     u.onend = go;
     u.onerror = go;
+    watch = watchTts(u, go);
     timer = setTimeout(go, 8000);
     window.speechSynthesis.speak(u);
 }
@@ -2761,14 +2805,14 @@ function micLogLine(text) {
     el.textContent += ((performance.now() - micT0) / 1000).toFixed(1) + "s  " + text + "\n";
 }
 
-function addCheck(title) {
+function addCheck(title, container) {
     const row = document.createElement("div");
     row.className = "checkrow";
     const head = document.createElement("b");
     const body = document.createElement("div");
     row.appendChild(head);
     row.appendChild(body);
-    $("micChecks").appendChild(row);
+    (container || $("micChecks")).appendChild(row);
     const api = {
         set(state, text) {
             const icon = state === true ? "✅ " : state === false ? "❌ " : state === "wait" ? "⏳ " : "ℹ️ ";
@@ -2989,6 +3033,96 @@ function openMicTest() {
 }
 
 // ===================================
+// SOUND CHECKS
+// Shows whether this browser/app can talk and play the letter sounds.
+// (Apps made by wrapping a web page often cannot talk.)
+// ===================================
+
+function openSoundTest() {
+    stopEverything();
+    $("soundChecks").innerHTML = "";
+    $("soundTestSummary").textContent = "";
+    showScreen("soundcheck");
+}
+
+async function runSoundChecks() {
+    const box = $("soundChecks");
+    const btn = $("soundTestBtn");
+    btn.disabled = true;
+    box.innerHTML = "";
+    stopEverything();
+    let problems = 0;
+
+    // 1. what kind of app is this?
+    const ua = navigator.userAgent;
+    const webview = /; wv\)|Version\/4\.0 Chrome/i.test(ua);
+    const r1 = addCheck("1. Where the game is running", box);
+    r1.set(null, webview
+        ? "Inside an Android app (WebView). These often cannot talk."
+        : "In a normal browser or installed web app.");
+
+    // 2. is there a voice?
+    const r2 = addCheck("2. Voice", box);
+    let voices = 0;
+    if ("speechSynthesis" in window && typeof SpeechSynthesisUtterance !== "undefined") {
+        voices = window.speechSynthesis.getVoices().length;
+        if (!voices) {
+            await new Promise(r => setTimeout(r, 1200));
+            voices = window.speechSynthesis.getVoices().length;
+        }
+        r2.set(voices > 0 ? true : null, voices > 0 ? voices + " voices found." : "The voice list is empty (the speak test below decides).");
+    } else {
+        r2.set(false, "This browser or app has no voice at all, so the game cannot talk here.");
+        problems++;
+    }
+
+    // 3. can it speak?
+    const r3 = addCheck("3. Speaking", box);
+    if ("speechSynthesis" in window && typeof SpeechSynthesisUtterance !== "undefined") {
+        r3.set("wait", "Listen: \u201CHello, this is a voice test.\u201D");
+        const result = await new Promise(resolve => {
+            let started = false;
+            const u = makeUtterance("Hello, this is a voice test.");
+            const t = setTimeout(() => resolve(started ? "ok" : "silent"), 4500);
+            u.onstart = () => { started = true; };
+            u.onend = () => { clearTimeout(t); resolve(started ? "ok" : "silent"); };
+            u.onerror = e => { clearTimeout(t); resolve("error:" + (e && e.error)); };
+            window.speechSynthesis.cancel();
+            window.speechSynthesis.speak(u);
+        });
+        if (result === "ok") {
+            ttsWorks = true;
+            r3.set(true, "The voice started. If you heard nothing, turn up the media volume and check the phone is not on silent.");
+        } else {
+            ttsWorks = false;
+            problems++;
+            r3.set(false, "The voice did not start (" + result + "). This browser or app cannot talk. Use the game installed from Chrome (Install app) instead.");
+        }
+    } else {
+        r3.set(false, "Skipped: no voice available.");
+    }
+
+    // 4. can it play the letter sounds?
+    const r4 = addCheck("4. Letter sounds", box);
+    try {
+        const p = getClipPlayer();
+        p.onended = null;
+        p.src = "data:audio/mpeg;base64," + SOUND_DATA.B;
+        await p.play();
+        await new Promise(r => setTimeout(r, 900));
+        r4.set(true, "Played the sound /b/. If you heard nothing, turn up the media volume.");
+    } catch (e) {
+        problems++;
+        r4.set(false, "The sound could not play (" + (e && e.name) + "). Tap the screen and try again; if it still fails this app blocks sound.");
+    }
+
+    $("soundTestSummary").textContent = problems === 0
+        ? "✅ Sound works."
+        : "❌ " + problems + " problem" + (problems > 1 ? "s" : "") + " found. Without a voice the game still shows everything in writing and plays the letter sounds, but it cannot speak the questions.";
+    btn.disabled = false;
+}
+
+// ===================================
 // REMOTE ON/OFF SWITCH
 // The game reads status.json from the same place it is hosted (for example GitHub Pages).
 //   { "enabled": false }  locks the game on every phone that goes online
@@ -2998,8 +3132,10 @@ function openMicTest() {
 // The last answer is remembered, so a locked phone stays locked even when it is offline.
 // ===================================
 
-const APP_VERSION = 6;
-const STATUS_URL = "status.json";     // or a full address such as https://raw.githubusercontent.com/YOU/REPO/main/status.json
+const APP_VERSION = 7;
+// A FULL address, so it also works inside an app (APK) that carries its own copy of the game.
+// (GitHub Pages lets any page read this file.)
+const STATUS_URL = "https://bande-j.github.io/kids-adventure/status.json";
 const OFFLINE_LIMIT_DAYS = 0;         // 0 = never lock for being offline. Example: 14 = lock after 14 days without reaching status.json
 const STATUS_KEY = "kidsAdventureStatus";
 const STATUS_OK_KEY = "kidsAdventureStatusOk";
